@@ -12,6 +12,7 @@
 #   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #   See the License for the specific language governing permissions and
 #   limitations under the License.
+import json
 from typing import Any, Dict, List, Optional, Union
 from operator import attrgetter
 from abc import ABC, abstractmethod
@@ -19,11 +20,28 @@ from abc import ABC, abstractmethod
 from requests import Response
 
 from onapsdk.configuration import settings
-from onapsdk.exceptions import APIError, RequestError
+from onapsdk.exceptions import APIError, RequestError, ResourceNotFound
 from onapsdk.onap_service import OnapService
 import onapsdk.constants as const
 from onapsdk.utils.jinja import jinja_env
 from onapsdk.utils.gui import GuiItem, GuiList
+
+# SDC's 404 for a filtered list without matches; any other 404 on a list is a failed read.
+SDC_NO_ASSETS_FOUND = "SVC4642"
+
+
+def _sdc_message_id(response_text: Optional[str]) -> Optional[str]:
+    try:
+        error = json.loads(response_text or "")["requestError"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(error, dict):
+        return None
+    for exception in error.values():
+        if isinstance(exception, dict) and "messageId" in exception:
+            return exception["messageId"]
+    return None
+
 
 class SDC(OnapService, ABC):
     """Mother Class of all SDC elements."""
@@ -161,7 +179,11 @@ class SDC(OnapService, ABC):
         Get the objects list created in SDC.
 
         Returns:
-            the list of the objects
+            the list of the objects; empty when SDC finds no assets of that type
+
+        Raises:
+            APIError: SDC could not list the objects. Never ResourceNotFound, so a caller
+                can tell a failed read from an object that does not exist.
 
         """
         cls._logger.info("retrieving all objects of type %s from SDC",
@@ -177,8 +199,12 @@ class SDC(OnapService, ABC):
             for obj_info in cls._get_objects_list(result):
                 objects.append(cls.import_from_sdc(obj_info))
 
-        except APIError as exc:
-            cls._logger.debug("Couldn't get %s: %s", cls.__name__, exc)
+        except ResourceNotFound as exc:
+            if _sdc_message_id(exc.response_text) != SDC_NO_ASSETS_FOUND:
+                raise APIError(str(exc),
+                               response_status_code=exc.response_status_code,
+                               response_text=exc.response_text) from exc
+            cls._logger.debug("No %s found in SDC", cls.__name__)
         except KeyError as exc:
             cls._logger.debug("Invalid result dictionary: %s", exc)
 
@@ -192,6 +218,9 @@ class SDC(OnapService, ABC):
 
         Returns:
             True if exists, False either
+
+        Raises:
+            APIError: SDC could not list the objects.
 
         """
         self._logger.debug("check if %s %s exists in SDC",

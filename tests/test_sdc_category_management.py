@@ -283,7 +283,7 @@ def test_resource_category_get(mock_send_message_json):
     assert len(rc.subcategories) == 1
 
     mock_send_message_json.side_effect = APIError
-    with pytest.raises(ResourceNotFound):
+    with pytest.raises(APIError):
         ResourceCategory.get(name="Network Connectivity")
 
     mock_send_message_json.side_effect = KeyError
@@ -314,7 +314,8 @@ def test_service_category_exists(mock_send_message_json):
     sc = ServiceCategory(name="Partner Domain Service")
     assert sc.exists()
     mock_send_message_json.side_effect = APIError
-    assert not sc.exists()
+    with pytest.raises(APIError):
+        sc.exists()
     mock_send_message_json.side_effect = KeyError
     assert not sc.exists()
 
